@@ -1,0 +1,7 @@
+# Never commit credentials or local state
+profiles/
+settings.json
+auth*.json
+*.ico
+dist/
+*.zip
