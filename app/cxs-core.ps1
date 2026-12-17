@@ -3,7 +3,7 @@
 # 工作区、记忆、会话历史、配置都不动，所以所有账户共享。
 # 切换前会先把当前凭据写回它所属的快照（Codex 会自动刷新 token），所以快照长期有效。
 
-$script:CxsVersion   = '1.0.0'
+$script:CxsVersion   = '1.1.0'
 $script:CodexHome    = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 $script:AuthFile     = Join-Path $CodexHome 'auth.json'
 $script:Root         = Join-Path $env:USERPROFILE '.codex-accounts'
@@ -131,18 +131,49 @@ function Get-CodexProcs {
 function Stop-CodexProcs {
     $procs = @(Get-CodexProcs)
     if ($procs.Count -eq 0) { return $false }
-    $procs | Stop-Process -Force -ErrorAction SilentlyContinue
-    for ($i = 0; $i -lt 20 -and @(Get-CodexProcs).Count -gt 0; $i++) { Start-Sleep -Milliseconds 300 }
-    Start-Sleep -Milliseconds 500
+    # 最多结束三轮：Codex 有十几个进程，偶尔会在第一轮之后又拉起子进程
+    for ($round = 0; $round -lt 3; $round++) {
+        @(Get-CodexProcs) | Stop-Process -Force -ErrorAction SilentlyContinue
+        for ($i = 0; $i -lt 25 -and @(Get-CodexProcs).Count -gt 0; $i++) { Start-Sleep -Milliseconds 200 }
+        if (@(Get-CodexProcs).Count -eq 0) { break }
+    }
+    # 等单实例锁和文件句柄释放，否则马上重启的新实例可能会自己退出
+    Start-Sleep -Milliseconds 1500
     return $true
 }
 
+function Test-CodexMainRunning {
+    $exe = Get-CodexExePath
+    $name = if ($exe) { [IO.Path]::GetFileNameWithoutExtension($exe) } else { 'ChatGPT' }
+    @(Get-CodexProcs | Where-Object { $_.ProcessName -eq $name }).Count -gt 0
+}
+
+function Wait-CodexMain([int]$Seconds) {
+    # 等主程序出现，并确认它几秒后还在（没有启动后马上退出）
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-CodexMainRunning) {
+            Start-Sleep -Seconds 3
+            if (Test-CodexMainRunning) { return $true }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
 function Start-Codex {
+    # 打开 Codex；返回 $true 表示确认已经打开
     if (-not (Test-DefaultHome)) { return $false }
     $pkg = Get-CodexPackage
     if (-not $pkg) { return $false }
-    Start-Process explorer.exe "shell:AppsFolder\$($pkg.PackageFamilyName)!$(Get-CodexAppId $pkg)"
-    return $true
+    $aumid = "$($pkg.PackageFamilyName)!$(Get-CodexAppId $pkg)"
+    $wasRunning = Test-CodexMainRunning
+    Start-Process explorer.exe "shell:AppsFolder\$aumid"
+    if ($wasRunning) { return $true }   # 已在运行：只是把窗口切到前面
+    if (Wait-CodexMain 15) { return $true }
+    # 没打开就换一种方式再试一次
+    try { Start-Process "shell:AppsFolder\$aumid" } catch {}
+    return (Wait-CodexMain 15)
 }
 
 # ---- 账户操作 ----
@@ -194,7 +225,7 @@ function Remove-CodexProfile([string]$Name) {
 }
 
 function Invoke-Switch {
-    param([string]$Target, [scriptblock]$ConfirmStop)
+    param([string]$Target, [scriptblock]$ConfirmStop, [switch]$NoOpen)
     Assert-ProfileName $Target
     $src = Get-ProfilePath $Target
     if (-not (Test-Path $src)) { throw "找不到账户「$Target」。" }
@@ -212,8 +243,10 @@ function Invoke-Switch {
         if ($running) { Start-Codex | Out-Null }
         throw
     }
-    $restarted = if ($running) { Start-Codex } else { $false }
-    [pscustomobject]@{ Status = 'ok'; Synced = $sync; Info = (Get-AuthInfo $AuthFile); Restarted = $restarted }
+    # 切换前在运行就重新打开；设置了“切换后自动打开 Codex”（默认开）则不管之前是否在运行都打开
+    $wantOpen = $running -or ((Get-CxsSetting 'autoOpen' $true) -and -not $NoOpen)
+    $opened = if ($wantOpen) { Start-Codex } else { $false }
+    [pscustomobject]@{ Status = 'ok'; Synced = $sync; Info = (Get-AuthInfo $AuthFile); TriedOpen = $wantOpen; Opened = $opened }
 }
 
 function Invoke-AddAccount {

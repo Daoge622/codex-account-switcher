@@ -3,7 +3,8 @@ param(
     [Parameter(Position = 0)][string]$Command,
     [Parameter(Position = 1)][string]$Name,
     [Parameter(Position = 2)][string]$NewName,
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$NoOpen
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,10 +62,11 @@ Codex 账户切换 (cxs)
   cxs rename <旧> <新>    重命名
   cxs remove <名字>       删除某个保存的账户快照
   cxs tray                打开托盘切换器（图形界面）
+  cxs autoopen on|off     切换后是否自动打开 Codex（默认开）
   cxs version             显示版本
   cxs help                显示帮助
 
-  加 -Yes 可跳过确认。
+  加 -Yes 可跳过确认；切换时加 -NoOpen 本次不自动打开 Codex。
 '@ | Write-Host
 }
 
@@ -77,6 +79,14 @@ try {
         '^tray$' {
             Start-Process wscript.exe "`"$(Join-Path $PSScriptRoot 'cxs-tray.vbs')`""
             Write-Ok '托盘切换器已启动，看任务栏右下角。'
+            break
+        }
+
+        '^autoopen$' {
+            if ($Name -match '^(on|off)$') { Set-CxsSetting 'autoOpen' ($Name -eq 'on') }
+            elseif ($Name) { throw '用法：cxs autoopen on 或 cxs autoopen off' }
+            $state = if (Get-CxsSetting 'autoOpen' $true) { '开' } else { '关' }
+            Write-Ok "切换后自动打开 Codex：$state"
             break
         }
 
@@ -118,14 +128,15 @@ try {
             $target = if ($Command -eq 'use') { $Name } else { $Command }
             Assert-ProfileName $target
             if (-not (Test-Path (Get-ProfilePath $target))) { Show-List; throw "找不到账户「$target」。用 cxs save $target 先保存。" }
-            $r = Invoke-Switch -Target $target -ConfirmStop $ConfirmStop
+            $r = Invoke-Switch -Target $target -ConfirmStop $ConfirmStop -NoOpen:$NoOpen
             switch ($r.Status) {
                 'same'      { Write-Ok "已经是「$target」了。" }
                 'cancelled' { Write-Info '已取消，未做任何更改。' }
                 'ok' {
                     Write-SyncResult $r.Synced
                     Write-Ok "已切换到「$target」：$($r.Info.Email)（$(Format-Plan $r.Info.Plan)）"
-                    if ($r.Restarted) { Write-Info '已重新打开 Codex。' }
+                    if ($r.Opened) { Write-Info 'Codex 已打开。' }
+                    elseif ($r.TriedOpen) { Write-Warn2 'Codex 没能自动打开，请手动打开它。' }
                 }
             }
         }

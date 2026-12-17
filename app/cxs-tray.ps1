@@ -159,7 +159,11 @@ function Invoke-TraySwitch([string]$name) {
     if ($r.Status -ne 'ok') { return }
     $msg = "已切换到「$name」：$(Format-Plan $r.Info.Plan) · $($r.Info.Email)"
     if ($r.Synced -and $r.Synced.IsNew) { $msg += "`n之前未保存的账户已自动存为「$($r.Synced.Name)」。" }
-    Show-Balloon $msg
+    if ($r.TriedOpen -and -not $r.Opened) {
+        Show-Balloon "$msg`nCodex 没能自动打开，请从托盘菜单「打开 Codex」或开始菜单打开。" 'Warning'
+    } else {
+        Show-Balloon $msg
+    }
 }
 
 function Invoke-TrayAdd {
@@ -267,6 +271,8 @@ function Build-Menu {
     $set = Add-MenuItem $menu.Items '设置' $null
     $c1 = Add-MenuItem $set.DropDownItems '切换前确认' { param($s, $e) Invoke-Safe { Set-CxsSetting 'confirmSwitch' (-not $s.Checked) } }
     $c1.Checked = [bool](Get-CxsSetting 'confirmSwitch' $true)
+    $c3 = Add-MenuItem $set.DropDownItems '切换后自动打开 Codex' { param($s, $e) Invoke-Safe { Set-CxsSetting 'autoOpen' (-not $s.Checked) } }
+    $c3.Checked = [bool](Get-CxsSetting 'autoOpen' $true)
     $c2 = Add-MenuItem $set.DropDownItems '开机自动启动' { param($s, $e) Invoke-Safe { Set-Autostart (-not $s.Checked) } }
     $c2.Checked = Test-Path $StartupLnk
     [void]$set.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -274,7 +280,7 @@ function Build-Menu {
     $ver.Enabled = $false
 
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-    [void](Add-MenuItem $menu.Items '打开 Codex' { Invoke-Safe { if (-not (Start-Codex)) { throw '没有找到 Codex 桌面版。' } } })
+    [void](Add-MenuItem $menu.Items '打开 Codex' { Invoke-Safe { [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor; if (-not (Start-Codex)) { throw '没能打开 Codex（可能没有安装 Codex 桌面版），请从开始菜单打开。' } } })
     [void](Add-MenuItem $menu.Items '退出' { $timer.Stop(); $ctx.ExitThread() })
 }
 
